@@ -26,7 +26,16 @@ interface DischargeListProps {
   onCancel?: (id: string) => Promise<void>;
   onEditDischarge?: (
     id: string,
-    data: { employee_id?: string; project?: string | null; notes?: string | null; items?: { id?: string; product_id: string; quantity: number }[] },
+    data: {
+      employee_id?: string;
+      project?: string | null;
+      notes?: string | null;
+      has_delivery_note?: boolean;
+      delivery_destination?: string | null;
+      delivery_driver?: string | null;
+      delivery_vehicle_plate?: string | null;
+      items?: { id?: string; product_id: string; quantity: number }[];
+    },
     onStockAdjust?: (productId: string, delta: number) => Promise<void>
   ) => Promise<void>;
   onPartialReturn?: (

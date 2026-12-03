@@ -1,15 +1,17 @@
 import { useState, useEffect } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Trash2, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Discharge } from '@/hooks/useDischarges';
 import { Product } from '@/hooks/useInventory';
 import { Employee } from '@/hooks/useEmployees';
 import { useLanguage } from '@/hooks/useLanguage';
+import { downloadDeliveryNote } from '@/lib/deliveryNote';
 import { toast } from 'sonner';
 
 interface EditDischargeFormProps {
@@ -45,6 +47,7 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
   const [employeeId, setEmployeeId] = useState(discharge.employee_id);
   const [project, setProject] = useState(discharge.project || '');
   const [notes, setNotes] = useState(discharge.notes || '');
+  const [withDeliveryNote, setWithDeliveryNote] = useState(!!discharge.has_delivery_note);
   const [destination, setDestination] = useState(discharge.delivery_destination || '');
   const [driver, setDriver] = useState(discharge.delivery_driver || '');
   const [plate, setPlate] = useState(discharge.delivery_vehicle_plate || '');
@@ -56,6 +59,7 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
       setEmployeeId(discharge.employee_id);
       setProject(discharge.project || '');
       setNotes(discharge.notes || '');
+      setWithDeliveryNote(!!discharge.has_delivery_note);
       setDestination(discharge.delivery_destination || '');
       setDriver(discharge.delivery_driver || '');
       setPlate(discharge.delivery_vehicle_plate || '');
@@ -85,6 +89,10 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
       toast.error(t.fillRequired);
       return;
     }
+    if (withDeliveryNote && !destination.trim()) {
+      toast.error(t.deliveryDestinationRequired);
+      return;
+    }
     // Validate stock for increased/added items
     for (const it of items) {
       const original = discharge.items?.find(o => o.id === it.id);
@@ -104,18 +112,39 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
           employee_id: employeeId,
           project: project || null,
           notes: notes || null,
-          ...(discharge.has_delivery_note
-            ? {
-                has_delivery_note: true,
-                delivery_destination: destination.trim() || null,
-                delivery_driver: driver.trim() || null,
-                delivery_vehicle_plate: plate.trim() || null,
-              }
-            : {}),
+          has_delivery_note: withDeliveryNote,
+          delivery_destination: withDeliveryNote ? destination.trim() || null : null,
+          delivery_driver: withDeliveryNote ? driver.trim() || null : null,
+          delivery_vehicle_plate: withDeliveryNote ? plate.trim() || null : null,
           items,
         },
         onStockAdjust,
       );
+
+      // When the delivery note is activated from the edit form, generate it right away
+      if (withDeliveryNote && !discharge.has_delivery_note) {
+        const emp = employees.find(e => e.id === employeeId);
+        try {
+          await downloadDeliveryNote(
+            {
+              reference: discharge.reference,
+              dateOut: discharge.date_out,
+              project: project || null,
+              destination: destination.trim(),
+              driver: driver.trim() || null,
+              plate: plate.trim() || null,
+              recipientName: emp?.full_name || '—',
+              recipientPosition: emp?.position || emp?.department || null,
+              items: items.filter(i => i.product_id).map(i => ({ product_id: i.product_id, quantity: i.quantity })),
+            },
+            products,
+          );
+        } catch (err) {
+          console.error(err);
+          toast.error(t.exportFail);
+        }
+      }
+
       toast.success((t as any).dischargeUpdated || 'Modifié');
       setOpen(false);
     } catch {
@@ -156,11 +185,23 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
             <Input value={project} onChange={e => setProject(e.target.value)} className="rounded-xl mt-1" maxLength={150} />
           </div>
 
-          {discharge.has_delivery_note && (
+          {/* Delivery note switch */}
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-amber-300/70 bg-amber-50/40 dark:bg-amber-950/20 p-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <Truck className="h-4 w-4 text-amber-600 shrink-0" />
+              <div className="min-w-0">
+                <Label htmlFor="edit-delivery-note-switch" className="cursor-pointer text-sm">{t.deliveryNoteSwitch}</Label>
+                <p className="text-[11px] text-muted-foreground">{t.deliveryNoteSwitchDesc}</p>
+              </div>
+            </div>
+            <Switch id="edit-delivery-note-switch" checked={withDeliveryNote} onCheckedChange={setWithDeliveryNote} />
+          </div>
+
+          {withDeliveryNote && (
             <div className="space-y-3 rounded-xl border border-dashed border-amber-300/70 bg-amber-50/40 dark:bg-amber-950/20 p-3">
               <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">{t.deliveryStepTitle}</p>
               <div>
-                <Label>{t.deliveryDestination}</Label>
+                <Label>{t.deliveryDestination} *</Label>
                 <Input value={destination} onChange={e => setDestination(e.target.value)} className="rounded-xl mt-1" maxLength={150} />
               </div>
               <div className="grid sm:grid-cols-2 gap-3">
