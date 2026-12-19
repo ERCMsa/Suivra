@@ -17,6 +17,7 @@ import EditDischargeForm from './EditDischargeForm';
 import PartialReturnDialog from './PartialReturnDialog';
 import { PDF_FONT, setupPdfFont } from '@/lib/pdfFonts';
 import { deliveryNoteFromDischarge, downloadDeliveryNote } from '@/lib/deliveryNote';
+import { getLocalizedError } from '@/lib/errors';
 
 interface DischargeListProps {
   discharges: Discharge[];
@@ -83,8 +84,8 @@ const DischargeList = ({ discharges, products, employees, onMarkReturned, onCanc
     try {
       await onMarkReturned(d.id, d.product_id, d.quantity);
       toast.success(t.dischargeReturned);
-    } catch {
-      toast.error(t.dischargeFail);
+    } catch (err) {
+      toast.error(getLocalizedError(err, t));
     }
   };
 
@@ -93,8 +94,8 @@ const DischargeList = ({ discharges, products, employees, onMarkReturned, onCanc
     try {
       await onCancel(d.id);
       toast.success(t.dischargeCancelled || 'Décharge annulée');
-    } catch {
-      toast.error(t.dischargeFail);
+    } catch (err) {
+      toast.error(getLocalizedError(err, t));
     }
   };
 
@@ -318,6 +319,7 @@ const DischargeList = ({ discharges, products, employees, onMarkReturned, onCanc
     const isPartial = d.status === 'partially_returned';
     const isReturned = d.status === 'returned';
     const canEditOrReturn = isActive || isPartial;
+    const canEdit = !isCancelled;
 
     return (
       <TableRow key={d.id} className={`hover:bg-secondary/20 transition-colors ${isCancelled ? 'opacity-50' : ''}`}>
@@ -385,7 +387,7 @@ const DischargeList = ({ discharges, products, employees, onMarkReturned, onCanc
             <Button size="icon" variant="ghost" className="h-8 w-8 rounded-lg" onClick={() => generatePDF(d)} title="Imprimer fiche ENTRÉE / SORTIE">
               <FileText className="h-4 w-4 text-primary" />
             </Button>
-            {canEditOrReturn && onEditDischarge && (
+            {canEdit && onEditDischarge && (
               <EditDischargeForm
                 discharge={d}
                 products={products}

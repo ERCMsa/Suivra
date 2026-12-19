@@ -153,19 +153,55 @@ export const useDischarges = () => {
   };
 
   const markReturned = async (id: string) => {
-    // Mark all items as fully returned
-    const { data: items } = await supabase.from('discharge_items').select('*').eq('discharge_id', id);
-    if (items) {
-      for (const it of items as any[]) {
-        await supabase.from('discharge_items').update({ returned_quantity: it.quantity } as any).eq('id', it.id);
+    const nowIso = new Date().toISOString();
+    const { data: itemsData, error: itemsError } = await supabase
+      .from('discharge_items')
+      .select('*')
+      .eq('discharge_id', id);
+    if (itemsError) throw itemsError;
+
+    const items = (itemsData as any[]) || [];
+    const pendingReturns: { product_id: string; quantity: number }[] = [];
+
+    for (const it of items) {
+      const total = Number(it.quantity);
+      const alreadyReturned = Number(it.returned_quantity || 0);
+      const remaining = Math.max(0, total - alreadyReturned);
+      if (remaining > 0) {
+        pendingReturns.push({ product_id: it.product_id, quantity: remaining });
+        const { error: itemError } = await supabase
+          .from('discharge_items')
+          .update({
+            returned_quantity: total,
+            returned_at: nowIso,
+          } as any)
+          .eq('id', it.id);
+        if (itemError) throw itemError;
       }
     }
+
+    // Legacy discharges without discharge_items rows
+    if (items.length === 0) {
+      const { data: legacy } = await supabase
+        .from('discharges')
+        .select('product_id, quantity, status')
+        .eq('id', id)
+        .single();
+      if (legacy && legacy.status !== 'returned' && legacy.status !== 'cancelled') {
+        pendingReturns.push({
+          product_id: (legacy as any).product_id,
+          quantity: Number((legacy as any).quantity || 0),
+        });
+      }
+    }
+
     const { error } = await supabase.from('discharges').update({
       status: 'returned',
-      date_returned: new Date().toISOString(),
+      date_returned: nowIso,
     } as any).eq('id', id);
     if (error) throw error;
     await fetchDischarges();
+    return pendingReturns;
   };
 
   const generateReturnReference = async () => {
@@ -186,11 +222,66 @@ export const useDischarges = () => {
     returns: { item_id: string; product_id: string; quantity: number; new_returned_total: number; condition?: string; observation?: string }[]
   ): Promise<string | null> => {
     const nowIso = new Date().toISOString();
-    for (const r of returns) {
+    const { data: existingData, error: existingError } = await supabase
+      .from('discharge_items')
+      .select('*')
+      .eq('discharge_id', dischargeId);
+    if (existingError) throw existingError;
+    const existingItems: any[] = ((existingData as any[]) || []).slice();
+    const existingById = new Map(existingItems.map(it => [it.id, it]));
+    let normalizedReturns = returns;
+
+    // Legacy discharges without item rows: create the missing item once so
+    // partial returns can be recorded and audited like any other discharge.
+    if (existingItems.length === 0 && returns.length > 0) {
+      const { data: legacy, error: legacyError } = await supabase
+        .from('discharges')
+        .select('product_id, quantity, status')
+        .eq('id', dischargeId)
+        .single();
+      if (legacyError) throw legacyError;
+      if (!legacy || (legacy as any).status === 'cancelled') {
+        throw new Error('Décharge introuvable ou annulée');
+      }
+      const { data: createdItem, error: createError } = await supabase
+        .from('discharge_items')
+        .insert({
+          discharge_id: dischargeId,
+          product_id: (legacy as any).product_id,
+          quantity: Number((legacy as any).quantity || 0),
+        } as any)
+        .select()
+        .single();
+      if (createError || !createdItem) throw createError || new Error('Ligne de décharge introuvable');
+      existingItems.push(createdItem);
+      existingById.set((createdItem as any).id, createdItem);
+      normalizedReturns = returns.map(r =>
+        r.item_id === dischargeId
+          ? { ...r, item_id: (createdItem as any).id, product_id: (legacy as any).product_id }
+          : r,
+      );
+    }
+
+    for (const r of normalizedReturns) {
+      const existing = existingById.get(r.item_id);
+      if (!existing) throw new Error('Ligne de décharge introuvable');
+      const total = Number(existing.quantity);
+      const currentReturned = Number(existing.returned_quantity || 0);
+      const requestedDelta = Number(r.new_returned_total) - currentReturned;
+      if (!Number.isFinite(requestedDelta) || requestedDelta <= 0) {
+        throw new Error('Quantité retournée invalide');
+      }
+      if (Number(r.new_returned_total) > total) {
+        throw new Error('Quantité retournée supérieure à la quantité sortie');
+      }
+    }
+
+    for (const r of normalizedReturns) {
       const update: any = { returned_quantity: r.new_returned_total, returned_at: nowIso };
       if (r.condition !== undefined) update.return_condition = r.condition;
       if (r.observation !== undefined) update.return_observation = r.observation;
-      await supabase.from('discharge_items').update(update).eq('id', r.item_id);
+      const { error: itemError } = await supabase.from('discharge_items').update(update).eq('id', r.item_id);
+      if (itemError) throw itemError;
     }
     const { data: allItems } = await supabase.from('discharge_items').select('*').eq('discharge_id', dischargeId);
     let returnRef: string | null = null;
@@ -207,7 +298,11 @@ export const useDischarges = () => {
       }
       const { data: dch } = await supabase.from('discharges').select('return_reference').eq('id', dischargeId).single();
       returnRef = (dch as any)?.return_reference || await generateReturnReference();
-      await supabase.from('discharges').update({ status: newStatus, date_returned: dateReturned, return_reference: returnRef } as any).eq('id', dischargeId);
+      const { error: dischargeError } = await supabase
+        .from('discharges')
+        .update({ status: newStatus, date_returned: dateReturned, return_reference: returnRef } as any)
+        .eq('id', dischargeId);
+      if (dischargeError) throw dischargeError;
     }
     await fetchDischarges();
     return returnRef;
@@ -228,7 +323,45 @@ export const useDischarges = () => {
     },
     onStockAdjust?: (productId: string, delta: number) => Promise<void>
   ) => {
-    // Update main discharge record
+    const { data: currentDischarge, error: currentError } = await supabase
+      .from('discharges')
+      .select('status, date_returned, product_id, quantity')
+      .eq('id', id)
+      .single();
+    if (currentError) throw currentError;
+    if ((currentDischarge as any)?.status === 'cancelled') {
+      throw new Error('Impossible de modifier une décharge annulée');
+    }
+
+    const { data: existingData, error: existingError } = await supabase
+      .from('discharge_items')
+      .select('*')
+      .eq('discharge_id', id);
+    if (existingError) throw existingError;
+    const existingItems = (existingData as any[]) || [];
+
+    // Validate the whole edit before touching stock so a bad line cannot
+    // leave the document half-updated.
+    if (data.items) {
+      if (data.items.length === 0) throw new Error('Au moins un article est requis');
+      for (const newItem of data.items) {
+        if (!newItem.product_id || !Number.isFinite(Number(newItem.quantity)) || Number(newItem.quantity) <= 0) {
+          throw new Error('Ligne de décharge invalide');
+        }
+        if (!newItem.id) continue;
+        const match = existingItems.find(e => e.id === newItem.id);
+        if (!match) continue;
+        const returned = Number(match.returned_quantity || 0);
+        if (newItem.product_id === match.product_id) {
+          if (Number(newItem.quantity) < returned) {
+            throw new Error('RETURNED_QTY_EXCEEDED');
+          }
+        } else if (returned > 0) {
+          throw new Error('RETURNED_PRODUCT_LOCKED');
+        }
+      }
+    }
+
     const updates: any = {};
     if (data.employee_id !== undefined) updates.employee_id = data.employee_id;
     if (data.project !== undefined) updates.project = data.project;
@@ -238,50 +371,117 @@ export const useDischarges = () => {
     if (data.delivery_destination !== undefined) updates.delivery_destination = data.delivery_destination;
     if (data.delivery_driver !== undefined) updates.delivery_driver = data.delivery_driver;
     if (data.delivery_vehicle_plate !== undefined) updates.delivery_vehicle_plate = data.delivery_vehicle_plate;
-    if (Object.keys(updates).length > 0) {
-      const { error } = await supabase.from('discharges').update(updates).eq('id', id);
-      if (error) throw error;
-    }
 
-    // Update items if provided: compute deltas and adjust stock
     if (data.items) {
-      const { data: existing } = await supabase.from('discharge_items').select('*').eq('discharge_id', id);
-      const existingItems = (existing as any[]) || [];
+      const legacyProductId = existingItems.length === 0
+        ? ((currentDischarge as any)?.product_id as string | undefined)
+        : undefined;
+      const legacyQuantity = Number((currentDischarge as any)?.quantity || 0);
 
-      // For each new item, compare to existing
-      for (const newItem of data.items) {
+      for (let index = 0; index < data.items.length; index++) {
+        const newItem = data.items[index];
+        const newQty = Number(newItem.quantity);
         const match = newItem.id ? existingItems.find(e => e.id === newItem.id) : null;
+
         if (match) {
-          const delta = Number(newItem.quantity) - Number(match.quantity);
-          if (delta !== 0) {
-            await supabase.from('discharge_items').update({ quantity: newItem.quantity } as any).eq('id', match.id);
-            if (onStockAdjust) await onStockAdjust(newItem.product_id, -delta); // delta positive = take more out
+          const oldQty = Number(match.quantity);
+          const returned = Number(match.returned_quantity || 0);
+
+          if (newItem.product_id === match.product_id) {
+            const delta = newQty - oldQty;
+            if (delta !== 0) {
+              // Positive delta takes more out; negative delta restores stock.
+              if (onStockAdjust) await onStockAdjust(newItem.product_id, -delta);
+              const { error: itemError } = await supabase
+                .from('discharge_items')
+                .update({ quantity: newQty } as any)
+                .eq('id', match.id);
+              if (itemError) throw itemError;
+              match.quantity = newQty;
+            }
+          } else {
+            // Product changed: restore the old unreturned quantity and take
+            // the new product out. Validation guarantees returned = 0 here.
+            if (onStockAdjust) await onStockAdjust(match.product_id, oldQty - returned);
+            if (onStockAdjust) await onStockAdjust(newItem.product_id, -newQty);
+            const { error: itemError } = await supabase.from('discharge_items').update({
+              product_id: newItem.product_id,
+              quantity: newQty,
+            } as any).eq('id', match.id);
+            if (itemError) throw itemError;
+            match.product_id = newItem.product_id;
+            match.quantity = newQty;
           }
-        } else {
-          // New item added
-          await supabase.from('discharge_items').insert({
+        } else if (legacyProductId && index === 0) {
+          // Legacy discharge stored only on the discharge row: itemize the
+          // line and adjust only the difference against its original values.
+          if (newItem.product_id === legacyProductId) {
+            const delta = newQty - legacyQuantity;
+            if (delta !== 0 && onStockAdjust) await onStockAdjust(newItem.product_id, -delta);
+          } else {
+            if (legacyQuantity > 0 && onStockAdjust) await onStockAdjust(legacyProductId, legacyQuantity);
+            if (onStockAdjust) await onStockAdjust(newItem.product_id, -newQty);
+          }
+          const { error: itemError } = await supabase.from('discharge_items').insert({
             discharge_id: id,
             product_id: newItem.product_id,
-            quantity: newItem.quantity,
+            quantity: newQty,
           } as any);
-          if (onStockAdjust) await onStockAdjust(newItem.product_id, -newItem.quantity);
+          if (itemError) throw itemError;
+        } else {
+          // New item added to the document
+          if (onStockAdjust) await onStockAdjust(newItem.product_id, -newQty);
+          const { error: itemError } = await supabase.from('discharge_items').insert({
+            discharge_id: id,
+            product_id: newItem.product_id,
+            quantity: newQty,
+          } as any);
+          if (itemError) throw itemError;
         }
       }
 
-      // Remove items that no longer exist
+      // Remove items that no longer exist: only the unreturned part goes back
+      // to stock because returned quantities were already restored earlier.
       const keepIds = data.items.filter(i => i.id).map(i => i.id);
       for (const ex of existingItems) {
         if (!keepIds.includes(ex.id)) {
-          await supabase.from('discharge_items').delete().eq('id', ex.id);
-          if (onStockAdjust) await onStockAdjust(ex.product_id, Number(ex.quantity)); // restore
+          const remaining = Math.max(0, Number(ex.quantity) - Number(ex.returned_quantity || 0));
+          if (onStockAdjust && remaining > 0) await onStockAdjust(ex.product_id, remaining);
+          const { error: deleteError } = await supabase.from('discharge_items').delete().eq('id', ex.id);
+          if (deleteError) throw deleteError;
         }
       }
 
-      // Sync the legacy product_id/quantity columns on discharges to first item
-      const first = data.items[0];
+      const { data: finalData, error: finalError } = await supabase
+        .from('discharge_items')
+        .select('*')
+        .eq('discharge_id', id)
+        .order('created_at', { ascending: true });
+      if (finalError) throw finalError;
+      const finalItems = (finalData as any[]) || [];
+      const first = finalItems[0];
       if (first) {
-        await supabase.from('discharges').update({ product_id: first.product_id, quantity: first.quantity } as any).eq('id', id);
+        updates.product_id = first.product_id;
+        updates.quantity = first.quantity;
       }
+
+      const totalQty = finalItems.reduce((sum, i) => sum + Number(i.quantity), 0);
+      const totalReturned = finalItems.reduce((sum, i) => sum + Number(i.returned_quantity || 0), 0);
+      if (totalQty > 0 && totalReturned >= totalQty) {
+        updates.status = 'returned';
+        updates.date_returned = (currentDischarge as any)?.date_returned || new Date().toISOString();
+      } else if (totalReturned > 0) {
+        updates.status = 'partially_returned';
+        updates.date_returned = null;
+      } else {
+        updates.status = 'active';
+        updates.date_returned = null;
+      }
+    }
+
+    if (Object.keys(updates).length > 0) {
+      const { error } = await supabase.from('discharges').update(updates).eq('id', id);
+      if (error) throw error;
     }
 
     await fetchDischarges();

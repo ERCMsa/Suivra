@@ -92,8 +92,18 @@ export const useInventory = () => {
   };
 
   const deleteProduct = async (id: string) => {
-    await supabase.from('products').delete().eq('id', id);
-    await Promise.all([fetchProducts(), fetchMovements()]);
+    const { error } = await supabase.rpc('delete_product', { _product_id: id });
+    if (error) throw error;
+    await Promise.all([fetchProducts(), fetchMovements(), fetchDamageReports()]);
+  };
+
+  const mergeProducts = async (sourceId: string, targetId: string) => {
+    const { error } = await supabase.rpc('merge_products', {
+      _source_id: sourceId,
+      _target_id: targetId,
+    });
+    if (error) throw error;
+    await Promise.all([fetchProducts(), fetchMovements(), fetchDamageReports()]);
   };
 
   const addStockMovement = async (
@@ -105,31 +115,36 @@ export const useInventory = () => {
     notes?: string,
     takenBy?: string
   ) => {
-    const product = products.find((p) => p.id === productId);
-    if (!product) return null;
-
-    const movementSurface = calculateSurface(quantity, length, width);
-    const user = (await supabase.auth.getUser()).data.user;
-
-    await supabase.from('stock_movements').insert({
-      product_id: productId,
-      type,
-      quantity,
-      length,
-      width,
-      surface: movementSurface,
-      notes,
-      created_by: user?.id,
-      taken_by: takenBy || null,
-    } as any);
-
-    const newQuantity = type === 'in' ? product.quantity + quantity : product.quantity - quantity;
-    const safeQuantity = Math.max(0, newQuantity);
-    const newSurface = calculateSurface(safeQuantity, product.length, product.width);
-
-    await supabase.from('products').update({ quantity: safeQuantity, surface: newSurface }).eq('id', productId);
-
+    const { data, error } = await supabase.rpc('apply_stock_movement', {
+      _product_id: productId,
+      _type: type,
+      _quantity: quantity,
+      _length: length,
+      _width: width,
+      _notes: notes ?? null,
+      _taken_by: takenBy ?? null,
+    });
+    if (error) throw error;
     await Promise.all([fetchProducts(), fetchMovements()]);
+    return data;
+  };
+
+  /**
+   * Signed stock adjustment used by discharge edits/returns/cancellations.
+   * Positive delta restores stock, negative delta withdraws stock. The RPC
+   * computes the balance atomically from the current database value.
+   */
+  const adjustStockDelta = async (productId: string, delta: number, notes?: string) => {
+    if (!delta) return null;
+    const { data, error } = await supabase.rpc('apply_stock_delta', {
+      _product_id: productId,
+      _delta: delta,
+      _notes: notes ?? null,
+      _taken_by: null,
+    });
+    if (error) throw error;
+    await Promise.all([fetchProducts(), fetchMovements()]);
+    return data;
   };
 
   const bulkImport = async (items: ProductFormData[]) => {
@@ -187,7 +202,9 @@ export const useInventory = () => {
     isLoading,
     addProduct,
     deleteProduct,
+    mergeProducts,
     addStockMovement,
+    adjustStockDelta,
     bulkImport,
     addDamageReport,
     getTotalStock,

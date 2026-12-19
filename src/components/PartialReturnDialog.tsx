@@ -12,6 +12,7 @@ import { Product } from '@/hooks/useInventory';
 import { Employee } from '@/hooks/useEmployees';
 import { useLanguage } from '@/hooks/useLanguage';
 import { toast } from 'sonner';
+import { getLocalizedError } from '@/lib/errors';
 import { PDF_FONT, setupPdfFont } from '@/lib/pdfFonts';
 
 interface PartialReturnDialogProps {
@@ -189,7 +190,7 @@ const PartialReturnDialog = ({ discharge, products, employees, onConfirm, onStoc
       setOpen(false);
     } catch (e) {
       console.error(e);
-      toast.error(t.dischargeFail);
+      toast.error(getLocalizedError(e, t));
     } finally {
       setSubmitting(false);
     }

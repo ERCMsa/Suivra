@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -12,6 +13,8 @@ import { Product } from '@/hooks/useInventory';
 import { Employee } from '@/hooks/useEmployees';
 import { useLanguage } from '@/hooks/useLanguage';
 import { downloadDeliveryNote } from '@/lib/deliveryNote';
+import { getLocalizedError } from '@/lib/errors';
+import ProductCombobox from './ProductCombobox';
 import { toast } from 'sonner';
 
 interface EditDischargeFormProps {
@@ -85,7 +88,7 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
   const addItem = () => setItems([...items, { product_id: '', quantity: 1 }]);
 
   const handleSave = async () => {
-    if (!employeeId || items.some(i => !i.product_id || i.quantity <= 0)) {
+    if (!employeeId || items.length === 0 || items.some(i => !i.product_id || i.quantity <= 0)) {
       toast.error(t.fillRequired);
       return;
     }
@@ -93,14 +96,76 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
       toast.error(t.deliveryDestinationRequired);
       return;
     }
-    // Validate stock for increased/added items
-    for (const it of items) {
-      const original = discharge.items?.find(o => o.id === it.id);
-      const delta = it.quantity - (original ? Number(original.quantity) : 0);
+
+    // Compute the net stock change per product for the whole edit so
+    // aggregated changes are validated against the real available stock.
+    const hasItemizedOriginal = !!(discharge.items && discharge.items.length > 0);
+    const originalItems = hasItemizedOriginal
+      ? discharge.items!
+      : [{
+          id: '__legacy__',
+          discharge_id: discharge.id,
+          product_id: discharge.product_id,
+          quantity: Number(discharge.quantity),
+          returned_quantity: 0,
+          created_at: '',
+        }];
+    const originalById = new Map(originalItems.map(o => [o.id, o]));
+    const adjustments = new Map<string, number>();
+    const addAdjustment = (productId: string, delta: number) => {
+      if (!delta) return;
+      adjustments.set(productId, (adjustments.get(productId) || 0) + delta);
+    };
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
       const prod = getProduct(it.product_id);
-      if (delta > 0 && prod && delta > prod.quantity) {
-        toast.error(`${t.insufficientStock}: ${prod.designation}`);
+      if (!prod) {
+        toast.error(t.fillRequired);
         return;
+      }
+      const original = it.id
+        ? originalById.get(it.id)
+        : (!hasItemizedOriginal && idx === 0 ? originalItems[0] : undefined);
+      if (original) {
+        const originalQty = Number(original.quantity);
+        const returned = Number(original.returned_quantity || 0);
+        if (it.product_id === original.product_id) {
+          if (it.quantity < returned) {
+            toast.error(t.returnedQtyExceeds);
+            return;
+          }
+          // Positive delta = take more out, negative = restore unreturned qty.
+          addAdjustment(it.product_id, -(it.quantity - originalQty));
+        } else {
+          if (returned > 0) {
+            toast.error(t.returnedProductLocked);
+            return;
+          }
+          addAdjustment(original.product_id, originalQty - returned);
+          addAdjustment(it.product_id, -it.quantity);
+        }
+      } else {
+        addAdjustment(it.product_id, -it.quantity);
+      }
+    }
+
+    const keptIds = new Set(items.filter(i => i.id).map(i => i.id));
+    if (hasItemizedOriginal) {
+      for (const original of discharge.items!) {
+        if (!keptIds.has(original.id)) {
+          addAdjustment(original.product_id, Number(original.quantity) - Number(original.returned_quantity || 0));
+        }
+      }
+    }
+
+    for (const [productId, delta] of adjustments) {
+      if (delta < 0) {
+        const prod = getProduct(productId);
+        if (!prod || Number(prod.quantity) + delta < 0) {
+          toast.error(`${t.insufficientStock}: ${prod?.designation || ''}`);
+          return;
+        }
       }
     }
 
@@ -147,8 +212,8 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
 
       toast.success((t as any).dischargeUpdated || 'Modifié');
       setOpen(false);
-    } catch {
-      toast.error(t.dischargeFail);
+    } catch (err) {
+      toast.error(getLocalizedError(err, t));
     } finally {
       setSaving(false);
     }
@@ -226,23 +291,23 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
             </div>
             {items.map((item, idx) => {
               const prod = getProduct(item.product_id);
-              const originalQty = item.id ? Number(discharge.items?.find(o => o.id === item.id)?.quantity || 0) : 0;
-              const availableMax = (prod?.quantity || 0) + originalQty;
+              const original = item.id ? discharge.items?.find(o => o.id === item.id) : undefined;
+              const returnedQty = Number(original?.returned_quantity || 0);
               return (
                 <div key={idx} className="rounded-xl border border-border/60 p-3 space-y-2 bg-secondary/10">
                   <div className="flex items-center gap-2">
-                    <Select value={item.product_id} onValueChange={v => updateItem(idx, 'product_id', v)}>
-                      <SelectTrigger className="rounded-xl text-sm flex-1"><SelectValue placeholder={t.selectItem} /></SelectTrigger>
-                      <SelectContent className="max-h-60">
-                        {products.filter(p => p.quantity > 0 || p.id === item.product_id).map(p => (
-                          <SelectItem key={p.id} value={p.id}>{p.designation} ({t.currentStock}: {p.quantity})</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <div className="flex-1 min-w-0">
+                      <ProductCombobox
+                        products={products}
+                        value={item.product_id}
+                        onChange={v => updateItem(idx, 'product_id', v)}
+                        excludedIds={items.filter((_, i) => i !== idx).map(i => i.product_id).filter(Boolean)}
+                        placeholder={t.selectItem}
+                      />
+                    </div>
                     <Input
                       type="number"
-                      min={1}
-                      max={availableMax || 999}
+                      min={Math.max(1, returnedQty)}
                       value={item.quantity}
                       onChange={e => updateItem(idx, 'quantity', parseInt(e.target.value) || 1)}
                       className="rounded-xl w-20 text-center"
@@ -251,6 +316,14 @@ const EditDischargeForm = ({ discharge, products, employees, onSave, onStockAdju
                       <Button type="button" size="icon" variant="ghost" className="h-8 w-8 text-destructive" onClick={() => removeItem(idx)}>
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-muted-foreground">
+                    {prod && <span>{t.currentStock}: <b className="text-foreground">{Number(prod.quantity)} {prod.unit}</b></span>}
+                    {returnedQty > 0 && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        {t.alreadyReturned}: {returnedQty}
+                      </Badge>
                     )}
                   </div>
                 </div>

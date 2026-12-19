@@ -10,13 +10,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Product } from '@/hooks/useInventory';
 import { Employee } from '@/hooks/useEmployees';
+import { getLocalizedError } from '@/lib/errors';
 import { toast } from 'sonner';
 import { useLanguage } from '@/hooks/useLanguage';
 
 interface StockMovementFormProps {
   product: Product;
   type: 'in' | 'out';
-  onSubmit: (productId: string, type: 'in' | 'out', quantity: number, length: number, width: number, notes?: string, takenBy?: string) => void;
+  onSubmit: (productId: string, type: 'in' | 'out', quantity: number, length: number, width: number, notes?: string, takenBy?: string) => void | Promise<unknown>;
   employees?: Employee[];
 }
 
@@ -38,14 +39,19 @@ const StockMovementForm = ({ product, type, onSubmit, employees = [] }: StockMov
     setShowConfirm(true);
   };
 
-  const confirmAction = () => {
-    onSubmit(product.id, type, quantity, length, width, notes, takenBy);
-    toast.success(type === 'in' ? t.quantityAdded : t.quantityRemoved);
-    setOpen(false);
-    setShowConfirm(false);
-    setQuantity(0);
-    setNotes('');
-    setTakenBy('');
+  const confirmAction = async () => {
+    try {
+      await onSubmit(product.id, type, quantity, length, width, notes, takenBy);
+      toast.success(type === 'in' ? t.quantityAdded : t.quantityRemoved);
+      setShowConfirm(false);
+      setOpen(false);
+      setQuantity(0);
+      setNotes('');
+      setTakenBy('');
+    } catch (error) {
+      setShowConfirm(false);
+      toast.error(getLocalizedError(error, t));
+    }
   };
 
   const isIn = type === 'in';

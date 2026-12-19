@@ -349,6 +349,21 @@ const translations = {
     confirm: 'تأكيد',
     searchByPerson: 'بحث بالشخص المسؤول...',
 
+    // Duplicate management / errors
+    mergeProducts: 'دمج المواد المكررة',
+    mergeProductsDesc: 'اختر المادة التي تريد الاحتفاظ بها. سيتم نقل الكميات والسجل والمراجع من المادة المكررة إليها ثم حذف المكرر.',
+    searchDuplicate: 'ابحث عن المادة...',
+    mergeSource: 'المادة المكررة',
+    mergeTarget: 'المادة المحفوظة',
+    mergeResult: 'الرصيد بعد الدمج',
+    confirmMerge: 'تأكيد الدمج',
+    mergeSuccess: 'تم دمج المواد بنجاح',
+    noDuplicateFound: 'لا توجد مواد أخرى متاحة',
+    productInUse: 'هذه المادة مستخدمة في وثائق إخراج. استخدم خيار الدمج بدلاً من الحذف.',
+    operationFailed: 'فشلت العملية',
+    returnedQtyExceeds: 'الكمية لا يمكن أن تقل عن الكمية المُرجعة',
+    returnedProductLocked: 'لا يمكن تغيير المادة لعنصر تم إرجاع جزء منه',
+
     // Footer
     footer: 'نظام تتبع المواد - ERCM SA',
     loading: 'جارٍ التحميل...',
@@ -682,6 +697,21 @@ const translations = {
     confirmTakenBy: 'Confirmez-vous que {name} a pris {qty} de {item} ?',
     confirm: 'Confirmer',
     searchByPerson: 'Rechercher par responsable...',
+
+    // Duplicate management / errors
+    mergeProducts: 'Fusionner un doublon',
+    mergeProductsDesc: 'Choisissez l\'article à conserver. Les quantités, l\'historique et les références du doublon seront fusionnés puis le doublon sera supprimé.',
+    searchDuplicate: 'Rechercher un article...',
+    mergeSource: 'Doublon à fusionner',
+    mergeTarget: 'Article à conserver',
+    mergeResult: 'Stock après fusion',
+    confirmMerge: 'Confirmer la fusion',
+    mergeSuccess: 'Articles fusionnés avec succès',
+    noDuplicateFound: 'Aucun autre article disponible',
+    productInUse: 'Cet article est utilisé dans des bons de sortie. Utilisez la fusion au lieu de la suppression.',
+    operationFailed: 'Échec de l\'opération',
+    returnedQtyExceeds: 'La quantité ne peut pas être inférieure à la quantité déjà retournée',
+    returnedProductLocked: 'Impossible de changer l\'article d\'une ligne partiellement retournée',
 
     footer: 'Suivi du Matériel - ERCM SA',
     loading: 'Chargement...',

@@ -32,7 +32,8 @@ export const usePermissions = () => {
     // Products / Stock
     canAddProduct: isAdmin || isMagasinier,
     canEditProduct: isAdmin || isMagasinier,
-    canDeleteProduct: isAdmin,
+    canDeleteProduct: isAdmin || isMagasinier,
+    canMergeProducts: isAdmin || isMagasinier,
     canModifyStock: isAdmin || isMagasinier,
     canSaveInventory: isAdmin || isMagasinier,
 

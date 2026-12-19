@@ -10,6 +10,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { Badge } from '@/components/ui/badge';
+import ProductCombobox from './ProductCombobox';
+import { getLocalizedError } from '@/lib/errors';
 import { Product, ProductFormData } from '@/hooks/useInventory';
 import { Employee } from '@/hooks/useEmployees';
 import { useLanguage } from '@/hooks/useLanguage';
@@ -40,7 +42,7 @@ interface DischargeFormProps {
     delivery_vehicle_plate?: string;
     additional_items?: { product_id: string; quantity: number }[];
   }) => Promise<any>;
-  onStockOut: (productId: string, type: 'in' | 'out', quantity: number, length: number, width: number, notes?: string) => void;
+  onStockOut: (productId: string, type: 'in' | 'out', quantity: number, length: number, width: number, notes?: string) => void | Promise<unknown>;
   onAddProduct?: (data: ProductFormData) => Promise<any>;
 }
 
@@ -53,7 +55,6 @@ const DischargeForm = ({ products, employees, onSubmit, onStockOut, onAddProduct
   const [items, setItems] = useState<DischargeItem[]>([{ product_id: '', quantity: 1 }]);
   const [notes, setNotes] = useState('');
   const [project, setProject] = useState('');
-  const [productSearch, setProductSearch] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [dateOut, setDateOut] = useState<Date>(new Date());
   const [step, setStep] = useState<1 | 2>(1);
@@ -205,7 +206,7 @@ const DischargeForm = ({ products, employees, onSubmit, onStockOut, onAddProduct
       for (const item of validItems) {
         const prod = getProduct(item.product_id);
         if (prod) {
-          onStockOut(item.product_id, 'out', item.quantity, prod.length, prod.width, `Décharge: ${discharge?.reference || ''}`);
+          await onStockOut(item.product_id, 'out', item.quantity, prod.length, prod.width, `Décharge: ${discharge?.reference || ''}`);
         }
       }
 
@@ -235,8 +236,8 @@ const DischargeForm = ({ products, employees, onSubmit, onStockOut, onAddProduct
       resetForm();
       setOpen(false);
       toast.success(t.dischargeCreated);
-    } catch {
-      toast.error(t.dischargeFail);
+    } catch (err) {
+      toast.error(getLocalizedError(err, t));
     } finally {
       setIsSubmitting(false);
     }
@@ -399,32 +400,13 @@ const DischargeForm = ({ products, employees, onSubmit, onStockOut, onAddProduct
                   <div key={idx} className="rounded-xl border border-border/60 p-3 space-y-2 bg-secondary/10">
                     <div className="flex items-center gap-2">
                       <div className="flex-1">
-                        <Select value={item.product_id} onValueChange={v => updateItem(idx, 'product_id', v)}>
-                          <SelectTrigger className="rounded-xl text-sm"><SelectValue placeholder={t.selectItem} /></SelectTrigger>
-                          <SelectContent className="max-h-60">
-                            <div className="p-2 sticky top-0 bg-popover">
-                              <Input
-                                placeholder={t.searchProduct}
-                                value={productSearch}
-                                onChange={e => setProductSearch(e.target.value)}
-                                className="h-8 text-xs rounded-lg"
-                                onClick={e => e.stopPropagation()}
-                              />
-                            </div>
-                            {products
-                              .filter(p => p.quantity > 0 && (!usedProductIds.includes(p.id) || p.id === item.product_id))
-                              .filter(p => !productSearch || p.designation.toLowerCase().includes(productSearch.toLowerCase()) || p.type.toLowerCase().includes(productSearch.toLowerCase()))
-                              .map(p => (
-                              <SelectItem key={p.id} value={p.id}>
-                                <div className="flex items-center gap-2">
-                                  {p.image_url && <img src={p.image_url} alt="" className="w-5 h-5 rounded object-cover" />}
-                                  <span>{p.designation}</span>
-                                  <span className="text-muted-foreground">({t.currentStock}: {p.quantity})</span>
-                                </div>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <ProductCombobox
+                          products={products}
+                          value={item.product_id}
+                          onChange={v => updateItem(idx, 'product_id', v)}
+                          excludedIds={usedProductIds.filter(id => id && id !== item.product_id)}
+                          placeholder={t.selectItem}
+                        />
                       </div>
                       <Input
                         type="number"

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Search, Trash2, PackageOpen, MoreHorizontal, ArrowUpCircle, ArrowDownCircle, History, Pencil, Eye, Building2, Phone, MessageCircle, Star, Clock, X } from 'lucide-react';
+import { Search, Trash2, PackageOpen, MoreHorizontal, ArrowUpCircle, ArrowDownCircle, History, Pencil, Eye, Building2, Phone, MessageCircle, Star, Clock, X, GitMerge, Loader2, Check } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -15,14 +15,16 @@ import StockMovementForm from './StockMovementForm';
 import MovementHistory from './MovementHistory';
 import EditProductForm from './EditProductForm';
 import SupplierAvatar from './SupplierAvatar';
+import { getLocalizedError } from '@/lib/errors';
 import { toast } from 'sonner';
 import { useLanguage } from '@/hooks/useLanguage';
 
 interface ProductTableProps {
   products: Product[];
   movements: StockMovement[];
-  onDelete: (id: string) => void;
-  onStockMovement: (productId: string, type: 'in' | 'out', quantity: number, length: number, width: number, notes?: string, takenBy?: string) => void;
+  onDelete?: (id: string) => void | Promise<void>;
+  onMerge?: (sourceId: string, targetId: string) => void | Promise<void>;
+  onStockMovement?: (productId: string, type: 'in' | 'out', quantity: number, length: number, width: number, notes?: string, takenBy?: string) => void | Promise<unknown>;
   onRefresh: () => void;
   employees?: Employee[];
   suppliers?: Supplier[];
@@ -31,10 +33,14 @@ interface ProductTableProps {
 
 const INITIAL_DISPLAY_COUNT = 10;
 
-const ProductTable = ({ products, movements, onDelete, onStockMovement, onRefresh, employees = [], suppliers = [], supplierProducts = [] }: ProductTableProps) => {
+const ProductTable = ({ products, movements, onDelete, onMerge, onStockMovement, onRefresh, employees = [], suppliers = [], supplierProducts = [] }: ProductTableProps) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [showAll, setShowAll] = useState(false);
   const [supplierModalProduct, setSupplierModalProduct] = useState<Product | null>(null);
+  const [mergeSource, setMergeSource] = useState<Product | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [mergeSearch, setMergeSearch] = useState('');
+  const [merging, setMerging] = useState(false);
   const { t, lang } = useLanguage();
 
   const getLinkedSuppliers = (productId: string) => {
@@ -53,10 +59,53 @@ const ProductTable = ({ products, movements, onDelete, onStockMovement, onRefres
   const displayedProducts = showAll ? filteredProducts : filteredProducts.slice(0, INITIAL_DISPLAY_COUNT);
   const hasMore = filteredProducts.length > INITIAL_DISPLAY_COUNT;
 
-  const handleDelete = (id: string) => {
-    onDelete(id);
-    toast.success(t.productDeleted);
+  const handleDelete = async (id: string) => {
+    if (!onDelete) return;
+    try {
+      await onDelete(id);
+      toast.success(t.productDeleted);
+    } catch (error) {
+      toast.error(getLocalizedError(error, t));
+    }
   };
+
+  const closeMergeDialog = (open: boolean) => {
+    if (open || merging) return;
+    setMergeSource(null);
+    setMergeTargetId('');
+    setMergeSearch('');
+  };
+
+  const handleMerge = async () => {
+    if (!onMerge || !mergeSource || !mergeTargetId) return;
+    setMerging(true);
+    try {
+      await onMerge(mergeSource.id, mergeTargetId);
+      toast.success(t.mergeSuccess);
+      setMergeSource(null);
+      setMergeTargetId('');
+      setMergeSearch('');
+    } catch (error) {
+      toast.error(getLocalizedError(error, t));
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const mergeCandidates = mergeSource
+    ? products.filter(p => {
+        if (p.id === mergeSource.id) return false;
+        const term = mergeSearch.trim().toLowerCase();
+        if (!term) return true;
+        return [p.designation, p.type, p.brand, p.color, String(p.thickness ?? '')]
+          .some(value => String(value || '').toLowerCase().includes(term));
+      })
+    : [];
+
+  const mergeTarget = mergeSource ? products.find(p => p.id === mergeTargetId) : undefined;
+  const mergedQuantity = mergeSource && mergeTarget
+    ? Number(mergeSource.quantity || 0) + Number(mergeTarget.quantity || 0)
+    : 0;
 
   const getProductMovements = (productId: string) => movements.filter((m) => m.product_id === productId);
 
@@ -144,30 +193,55 @@ const ProductTable = ({ products, movements, onDelete, onStockMovement, onRefres
                               <MoreHorizontal className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-48 rounded-xl">
+                          <DropdownMenuContent align="end" className="w-56 rounded-xl">
                             <EditProductForm product={product} onUpdated={onRefresh} asMenuItem />
-                            <StockMovementForm product={product} type="in" onSubmit={onStockMovement} employees={employees} />
-                            <StockMovementForm product={product} type="out" onSubmit={onStockMovement} employees={employees} />
+                            {onStockMovement && (
+                              <>
+                                <StockMovementForm product={product} type="in" onSubmit={onStockMovement} employees={employees} />
+                                <StockMovementForm product={product} type="out" onSubmit={onStockMovement} employees={employees} />
+                              </>
+                            )}
                             <MovementHistory product={product} movements={getProductMovements(product.id)} />
-                            <DropdownMenuSeparator />
-                            <AlertDialog>
-                              <AlertDialogTrigger asChild>
-                                <DropdownMenuItem onSelect={e => e.preventDefault()} className="text-destructive focus:text-destructive gap-2">
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  {t.delete}
+                            {onMerge && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  onSelect={e => {
+                                    e.preventDefault();
+                                    setMergeSource(product);
+                                    setMergeTargetId('');
+                                    setMergeSearch('');
+                                  }}
+                                  className="gap-2"
+                                >
+                                  <GitMerge className="h-3.5 w-3.5" />
+                                  {t.mergeProducts}
                                 </DropdownMenuItem>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent className="rounded-2xl">
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle>{t.areYouSure}</AlertDialogTitle>
-                                  <AlertDialogDescription>{t.deleteConfirm}</AlertDialogDescription>
-                                </AlertDialogHeader>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel className="rounded-xl">{t.cancel}</AlertDialogCancel>
-                                  <AlertDialogAction onClick={() => handleDelete(product.id)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90 rounded-xl">{t.delete}</AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
+                              </>
+                            )}
+                            {onDelete && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <AlertDialog>
+                                  <AlertDialogTrigger asChild>
+                                    <DropdownMenuItem onSelect={e => e.preventDefault()} className="text-destructive focus:text-destructive gap-2">
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      {t.delete}
+                                    </DropdownMenuItem>
+                                  </AlertDialogTrigger>
+                                  <AlertDialogContent className="rounded-2xl">
+                                    <AlertDialogHeader>
+                                      <AlertDialogTitle>{t.areYouSure}</AlertDialogTitle>
+                                      <AlertDialogDescription>{t.deleteConfirm}</AlertDialogDescription>
+                                    </AlertDialogHeader>
+                                    <AlertDialogFooter>
+                                      <AlertDialogCancel className="rounded-xl">{t.cancel}</AlertDialogCancel>
+                                      <AlertDialogAction onClick={() => handleDelete(product.id)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90 rounded-xl">{t.delete}</AlertDialogAction>
+                                    </AlertDialogFooter>
+                                  </AlertDialogContent>
+                                </AlertDialog>
+                              </>
+                            )}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
@@ -179,6 +253,88 @@ const ProductTable = ({ products, movements, onDelete, onStockMovement, onRefres
           </div>
         )}
       </CardContent>
+
+      {/* Merge duplicate modal */}
+      <Dialog open={!!mergeSource} onOpenChange={closeMergeDialog}>
+        <DialogContent className="rounded-2xl max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <GitMerge className="h-5 w-5 text-primary" />
+              {t.mergeProducts}
+            </DialogTitle>
+          </DialogHeader>
+          {mergeSource && (
+            <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">{t.mergeProductsDesc}</p>
+              <div className="rounded-xl border bg-secondary/20 p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{t.mergeSource}</span>
+                  <span className="font-medium text-destructive truncate">{mergeSource.designation} ({Number(mergeSource.quantity)} {mergeSource.unit})</span>
+                </div>
+                {mergeTarget && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">{t.mergeTarget}</span>
+                    <span className="font-medium text-emerald-700 dark:text-emerald-400 truncate">{mergeTarget.designation} ({Number(mergeTarget.quantity)} {mergeTarget.unit})</span>
+                  </div>
+                )}
+              </div>
+              <div className="relative">
+                <Search className="absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={mergeSearch}
+                  onChange={e => setMergeSearch(e.target.value)}
+                  placeholder={t.searchDuplicate}
+                  className="h-9 ps-9 rounded-xl text-sm"
+                />
+              </div>
+              <div className="max-h-56 overflow-y-auto rounded-xl border divide-y">
+                {mergeCandidates.length === 0 ? (
+                  <p className="py-5 text-center text-xs text-muted-foreground">{t.noDuplicateFound}</p>
+                ) : (
+                  mergeCandidates.slice(0, 50).map(candidate => (
+                    <button
+                      key={candidate.id}
+                      type="button"
+                      onClick={() => setMergeTargetId(candidate.id)}
+                      className={`w-full flex items-center gap-2 px-3 py-2 text-start text-sm hover:bg-accent transition-colors ${mergeTargetId === candidate.id ? 'bg-accent/60' : ''}`}
+                    >
+                      {candidate.image_url ? (
+                        <img src={candidate.image_url} alt="" className="w-7 h-7 rounded-md object-cover shrink-0" />
+                      ) : (
+                        <span className="w-7 h-7 rounded-md bg-muted/50 flex items-center justify-center shrink-0">
+                          <PackageOpen className="h-3.5 w-3.5 text-muted-foreground" />
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">{candidate.designation}</span>
+                        <span className="block truncate text-[10px] text-muted-foreground">
+                          {[candidate.type, candidate.brand, candidate.thickness ? `Réf: ${candidate.thickness}` : null].filter(Boolean).join(' · ')}
+                        </span>
+                      </span>
+                      <span className="text-xs text-muted-foreground shrink-0">{Number(candidate.quantity)} {candidate.unit}</span>
+                      {mergeTargetId === candidate.id && <Check className="h-4 w-4 text-primary shrink-0" />}
+                    </button>
+                  ))
+                )}
+              </div>
+              {mergeTarget && (
+                <div className="rounded-xl border border-amber-300/60 bg-amber-50/60 dark:bg-amber-950/20 px-3 py-2 text-xs">
+                  {t.mergeResult}: <b>{mergedQuantity} {mergeTarget.unit}</b>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <Button variant="outline" className="rounded-xl" onClick={() => closeMergeDialog(false)} disabled={merging}>
+                  {t.cancel}
+                </Button>
+                <Button className="rounded-xl gap-2" onClick={handleMerge} disabled={!mergeTargetId || merging}>
+                  {merging ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitMerge className="h-3.5 w-3.5" />}
+                  {t.confirmMerge}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Supplier Modal for clicked product */}
       <Dialog open={!!supplierModalProduct} onOpenChange={() => setSupplierModalProduct(null)}>

@@ -931,6 +931,40 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      apply_stock_delta: {
+        Args: {
+          _delta: number
+          _notes?: string | null
+          _product_id: string
+          _taken_by?: string | null
+        }
+        Returns: Database["public"]["Tables"]["products"]["Row"]
+      }
+      apply_stock_movement: {
+        Args: {
+          _length?: number | null
+          _notes?: string | null
+          _product_id: string
+          _quantity: number
+          _taken_by?: string | null
+          _type: string
+          _width?: number | null
+        }
+        Returns: Database["public"]["Tables"]["products"]["Row"]
+      }
+      delete_product: {
+        Args: {
+          _product_id: string
+        }
+        Returns: boolean
+      }
+      merge_products: {
+        Args: {
+          _source_id: string
+          _target_id: string
+        }
+        Returns: Database["public"]["Tables"]["products"]["Row"]
+      }
       has_any_role: {
         Args: {
           _roles: Database["public"]["Enums"]["app_role"][]

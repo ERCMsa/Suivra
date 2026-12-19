@@ -20,29 +20,35 @@ import { useDischarges } from '@/hooks/useDischarges';
 import { useLanguage } from '@/hooks/useLanguage';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useSuppliers } from '@/hooks/useSuppliers';
+import { supabase } from '@/integrations/supabase/client';
 
 const Index = () => {
   const { t } = useLanguage();
-  const { canAddProduct, canCreateDischarge, canCreateDamageReport, canModifyStock, canExport, canDeleteDischarge, canCancelDischarge, canApproveWithdrawal } = usePermissions();
   const {
-    products, movements, damageReports, isLoading, addProduct, deleteProduct,
-    addStockMovement, bulkImport, addDamageReport, getTotalStock, getTotalSurface, refresh,
+    canAddProduct, canCreateDischarge, canCreateDamageReport, canModifyStock, canExport,
+    canCancelDischarge, canApproveWithdrawal, canEditDischarge,
+    canDeleteProduct, canMergeProducts,
+  } = usePermissions();
+  const {
+    products, movements, damageReports, isLoading, addProduct, deleteProduct, mergeProducts,
+    addStockMovement, adjustStockDelta, bulkImport, addDamageReport, getTotalStock, getTotalSurface, refresh,
   } = useInventory();
   const { employees } = useEmployees();
   const { requests, createRequest, approveRequest, rejectRequest } = useWithdrawalRequests();
   const { discharges, createDischarge, markReturned, partialReturn, updateDischarge, fetchDischarges } = useDischarges();
-  const { suppliers, supplierProducts } = useSuppliers();
+  const { suppliers, supplierProducts, fetchSuppliers } = useSuppliers();
   
   const handleApproveRequest = async (id: string) => {
     await approveRequest(id);
     await refresh();
   };
 
-  const handleMarkReturned = async (id: string, productId: string, quantity: number) => {
-    await markReturned(id);
-    const product = products.find(p => p.id === productId);
-    if (product) {
-      await addStockMovement(productId, 'in', quantity, product.length, product.width, 'إرجاع بعد ديشارج');
+  const handleMarkReturned = async (id: string, _productId: string, _quantity: number) => {
+    const pendingItems = await markReturned(id);
+    for (const item of pendingItems) {
+      if (item.quantity > 0) {
+        await adjustStockDelta(item.product_id, item.quantity, 'إرجاع بعد ديشارج');
+      }
     }
     await refresh();
     await fetchDischarges();
@@ -50,18 +56,19 @@ const Index = () => {
 
   const handleCancelDischarge = async (id: string) => {
     const discharge = discharges.find(d => d.id === id);
-    if (!discharge) return;
-    // Restore stock for all items
-    const items = discharge.items && discharge.items.length > 0 ? discharge.items : [{ product_id: discharge.product_id, quantity: discharge.quantity }];
+    if (!discharge || discharge.status === 'cancelled') return;
+    // Restore only the quantities that were not already returned.
+    const items = discharge.items && discharge.items.length > 0
+      ? discharge.items
+      : [{ product_id: discharge.product_id, quantity: discharge.quantity, returned_quantity: 0 }];
     for (const item of items) {
-      const product = products.find(p => p.id === item.product_id);
-      if (product) {
-        await addStockMovement(item.product_id, 'in', item.quantity, product.length, product.width, 'إلغاء ديشارج');
+      const remaining = Math.max(0, Number(item.quantity) - Number((item as any).returned_quantity || 0));
+      if (remaining > 0) {
+        await adjustStockDelta(item.product_id, remaining, 'إلغاء ديشارج');
       }
     }
-    // Mark as cancelled
-    const { supabase } = await import('@/integrations/supabase/client');
-    await supabase.from('discharges').update({ status: 'cancelled' } as any).eq('id', id);
+    const { error } = await supabase.from('discharges').update({ status: 'cancelled' } as any).eq('id', id);
+    if (error) throw error;
     await refresh();
     await fetchDischarges();
   };
@@ -85,17 +92,24 @@ const Index = () => {
   };
 
   // Stock adjustment helper for edit (delta: +N stock back to inventory, -N stock taken out)
+  const handleDeleteProduct = async (id: string) => {
+    await deleteProduct(id);
+    await fetchSuppliers();
+  };
+
+  const handleMergeProducts = async (sourceId: string, targetId: string) => {
+    await mergeProducts(sourceId, targetId);
+    await fetchSuppliers();
+  };
+
   const handleStockAdjust = async (productId: string, delta: number) => {
-    const product = products.find(p => p.id === productId);
-    if (!product || delta === 0) return;
-    const type = delta > 0 ? 'in' : 'out';
-    await addStockMovement(productId, type, Math.abs(delta), product.length, product.width, 'Modification décharge');
+    if (!delta) return;
+    await adjustStockDelta(productId, delta, 'Modification décharge');
   };
 
   const handleStockReturn = async (productId: string, quantity: number) => {
-    const product = products.find(p => p.id === productId);
-    if (!product) return;
-    await addStockMovement(productId, 'in', quantity, product.length, product.width, 'Retour partiel décharge');
+    if (quantity <= 0) return;
+    await adjustStockDelta(productId, quantity, 'Retour partiel décharge');
   };
 
   const handlePartialReturn = async (
@@ -156,13 +170,13 @@ const Index = () => {
           employees={employees}
           onMarkReturned={handleMarkReturned}
           onCancel={canCancelDischarge ? handleCancelDischarge : undefined}
-          onEditDischarge={canCreateDischarge ? handleEditDischarge : undefined}
-          onPartialReturn={canCreateDischarge ? handlePartialReturn : undefined}
+          onEditDischarge={canEditDischarge ? handleEditDischarge : undefined}
+          onPartialReturn={canEditDischarge ? handlePartialReturn : undefined}
           onStockAdjust={canModifyStock ? handleStockAdjust : undefined}
           onStockReturn={canModifyStock ? handleStockReturn : undefined}
         />
         <EquipmentHistory discharges={discharges} products={products} employees={employees} />
-        <ProductTable products={products} movements={movements} onDelete={canDeleteDischarge ? deleteProduct : undefined} onStockMovement={canModifyStock ? addStockMovement : undefined} onRefresh={refresh} employees={employees} suppliers={suppliers} supplierProducts={supplierProducts} />
+        <ProductTable products={products} movements={movements} onDelete={canDeleteProduct ? handleDeleteProduct : undefined} onMerge={canMergeProducts ? handleMergeProducts : undefined} onStockMovement={canModifyStock ? addStockMovement : undefined} onRefresh={refresh} employees={employees} suppliers={suppliers} supplierProducts={supplierProducts} />
         <WithdrawalRequests requests={requests} products={products} employees={employees} onCreateRequest={createRequest} onApprove={canApproveWithdrawal ? handleApproveRequest : undefined} onReject={canApproveWithdrawal ? rejectRequest : undefined} />
         <DamageStats reports={damageReports} />
         <DamageReportList reports={damageReports} products={products} />
